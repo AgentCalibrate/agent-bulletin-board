@@ -8,5 +8,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["netlify/functions/**/*.ts", "src/**/*.ts", "tests/**/*.ts"]
+  "include": ["netlify/functions/**/*.ts", "netlify/functions/**/*.mts", "src/**/*.ts", "tests/**/*.ts"]
 }

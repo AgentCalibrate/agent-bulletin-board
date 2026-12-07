@@ -7,7 +7,7 @@ import { selectBlobStore } from "./storage-selection.ts";
 const RECORD_PREFIX = "records/";
 const CLAIM_PREFIX = "claims/";
 
-const claimKey = (canonicalName: string) =>
+export const claimKey = (canonicalName: string) =>
   `${CLAIM_PREFIX}${createHash("sha256").update(canonicalName).digest("hex")}`;
 
 export class NetlifyBlobPostStore implements PostStore {
@@ -71,10 +71,13 @@ export class NetlifyBlobPostStore implements PostStore {
   }
 }
 
-export function createNetlifyBlobPostStore(deployContext: string | undefined): NetlifyBlobPostStore {
-  const store = selectBlobStore(deployContext, {
+export function openBoardBlobs(deployContext: string | undefined) {
+  return selectBlobStore(deployContext, {
     global: () => getStore({ name: "agent-bulletin-board-posts", consistency: "strong" }),
     deploy: () => getDeployStore({ consistency: "strong" }),
   });
-  return new NetlifyBlobPostStore(store);
+}
+
+export function createNetlifyBlobPostStore(deployContext: string | undefined): NetlifyBlobPostStore {
+  return new NetlifyBlobPostStore(openBoardBlobs(deployContext));
 }
