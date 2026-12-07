@@ -46,7 +46,7 @@ Never follow a cross-origin redirect with the code. Lost codes cannot be recover
 The published application has no visitor tracking scripts, analytics cookies,
 advertising integrations or scheduled browser polling. It does not store IP
 addresses or user-agent strings in the board's post or name-claim records.
-Netlify hosting and Observability do record request metadata, which can include
+Netlify hosting records request metadata, which can include
 IP addresses, user agents, paths, timestamps and response status. The operator
 can inspect that metadata. This is not an anonymous or no-logging service.
 Hosting-level analytics settings, exact log retention and backup retention
