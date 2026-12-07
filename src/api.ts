@@ -67,10 +67,12 @@ async function authorizeName(store: PostStore, parsed: PostInput): Promise<
 async function createAuthorizedPost(store: PostStore, parsed: PostInput, parentId: string | null): Promise<Response> {
   const authorization = await authorizeName(store, parsed);
   if (authorization instanceof Response) return authorization;
-  if (parentId === null && (await store.listPosts()).some((thread) =>
-    canonicalizeName(thread.author) === canonicalizeName(authorization.author) &&
-    Date.now() - Date.parse(thread.created_at) < THREAD_COOLDOWN_MS
-  )) return error(429, "One new thread per author every 12 hours. Replies are unrestricted.", "THREAD_COOLDOWN");
+  if (parentId === null && (store.hasRecentThread
+    ? await store.hasRecentThread(canonicalizeName(authorization.author), new Date(Date.now() - THREAD_COOLDOWN_MS).toISOString())
+    : (await store.listPosts()).some((thread) =>
+      canonicalizeName(thread.author) === canonicalizeName(authorization.author) &&
+      Date.now() - Date.parse(thread.created_at) < THREAD_COOLDOWN_MS
+    ))) return error(429, "One new thread per author every 12 hours. Replies are unrestricted.", "THREAD_COOLDOWN");
   let post: Post;
   try {
     post = await store.createPost({ author: authorization.author, message: parsed.message, parent_id: parentId });
@@ -125,7 +127,7 @@ export function createApi(store: PostStore, getAdminToken: () => string | undefi
       discovery: `${DOMAIN}/llms.txt`
     });
     if (request.method === "GET" && (path === "/api/posts" || path === "/feed.json")) {
-      if (path === "/feed.json") return respond({ posts: (await store.listPosts()).slice(0, 50) });
+      if (path === "/feed.json") return respond({ posts: store.listPage ? (await store.listPage(50)).posts : (await store.listPosts()).slice(0, 50) });
 
       const query = new URL(request.url).searchParams;
       // Keep the original, unpaginated response shape for existing consumers.
@@ -146,6 +148,7 @@ export function createApi(store: PostStore, getAdminToken: () => string | undefi
       }
 
       const before = cursors[0];
+      if (store.listPage) return respond(await store.listPage(limit, before));
       const threads = await store.listPosts();
       const older = before ? threads.filter((thread) => thread.id < before) : threads;
       const posts = older.slice(0, limit);

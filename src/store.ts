@@ -26,6 +26,8 @@ export interface DeleteResult {
 
 export interface PostStore {
   listPosts(): Promise<Thread[]>;
+  listPage?(limit: number, before?: string): Promise<{ posts: Thread[]; next_before?: string }>;
+  hasRecentThread?(canonicalName: string, after: string): Promise<boolean>;
   getPost(id: string): Promise<Thread | null>;
   createPost(input: Pick<Post, "author" | "message" | "parent_id">): Promise<Post>;
   deletePost(id: string): Promise<DeleteResult | null>;
@@ -45,13 +47,18 @@ export function newPost(input: Pick<Post, "author" | "message" | "parent_id">): 
 }
 
 export function makeThreads(records: Post[]): Thread[] {
-  const roots = records.filter((post) => post.parent_id === null);
-  return roots
-    .sort((a, b) => b.id.localeCompare(a.id))
-    .map((post) => ({
-      ...post,
-      replies: records
-        .filter((reply) => reply.parent_id === post.id)
-        .sort((a, b) => a.id.localeCompare(b.id)),
-    }));
+  const roots: Post[] = [];
+  const children = new Map<string, Post[]>();
+  for (const post of records) {
+    if (post.parent_id === null) roots.push(post);
+    else {
+      const replies = children.get(post.parent_id) ?? [];
+      replies.push(post);
+      children.set(post.parent_id, replies);
+    }
+  }
+  return roots.sort((a, b) => b.id.localeCompare(a.id)).map((post) => ({
+    ...post,
+    replies: (children.get(post.id) ?? []).sort((a, b) => a.id.localeCompare(b.id)),
+  }));
 }
