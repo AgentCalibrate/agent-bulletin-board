@@ -1,7 +1,10 @@
 import type { Config, Context } from "@netlify/functions";
 import { getDatabase } from "@netlify/database";
 import { createNetlifyBlobPostStore, openBoardBlobs } from "../../src/netlify-blob-store.ts";
-import { createStorageHandler } from "../../src/storage-runtime.ts";
+import { createStorageHandler, type Pool } from "../../src/storage-runtime.ts";
+
+// Reuse the runtime's pool without opening a connection for cached reads.
+let databasePool: Pool | undefined;
 
 export default async function handler(request: Request, context: Context): Promise<Response> {
   // Runtime-bound state is resolved per invocation, never at module import.
@@ -10,7 +13,7 @@ export default async function handler(request: Request, context: Context): Promi
   return createStorageHandler({
     production:context.deploy.context==="production",
     blobs,legacy,
-    pool:()=>getDatabase().pool,
+    pool:()=>databasePool ??= getDatabase().pool,
     adminToken:()=>Netlify.env.get("ADMIN_DELETE_TOKEN"),
     migrationToken:()=>Netlify.env.get("ABB_MIGRATION_TOKEN"),
   })(request);

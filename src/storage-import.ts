@@ -76,8 +76,10 @@ export async function readDatabaseSnapshot(db: Queryable): Promise<Snapshot> {
 }
 
 // Must run in the same locked transaction as the activation flag. No production source deletions.
-export async function importVerified(db: Queryable, blobs: BoardBlobs) {
+export async function importVerified(db: Queryable, blobs: BoardBlobs, minimum: { records: number; claims: number }) {
   const snapshot = await readSnapshot(blobs);
+  if (snapshot.records.length < minimum.records || snapshot.claims.length < minimum.claims)
+    throw new Error("Source contains fewer records or claims than the operator's verified minimum; import stopped.");
   const digest = digestSnapshot(snapshot);
   const backupKey = "migration/backups/v1-"+randomUUID()+".json";
   await blobs.setJSON(backupKey,snapshot);

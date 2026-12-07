@@ -42,6 +42,8 @@ async function transaction<T>(pool: Pool, fn: (client: Client)=>Promise<{value:T
   let broken = false;
   try {
     await client.query("BEGIN");
+    await client.query("SET LOCAL lock_timeout = '20s'");
+    await client.query("SET LOCAL statement_timeout = '20s'");
     // All upgraded writers, including the legacy bridge, share this lock.
     await client.query("SELECT pg_advisory_xact_lock(417729, 1)");
     const result = await fn(client);
@@ -118,11 +120,19 @@ export function createStorageHandler(options: {
       if (path==="/api/admin/storage/migrate") {
         if (!production || request.method!=="POST") return json({error:{status:404,message:"Endpoint not found"}},404);
         if (!safeToken(request,migrationToken())) return json({error:{status:403,message:"Forbidden"}},403);
+        // Operator must confirm a lower bound from the existing board and claim store.
+        let minimum: { records: number; claims: number };
+        try {
+          const input = await request.json();
+          if (!Number.isSafeInteger(input?.minimum_records) || input.minimum_records < 1 ||
+              !Number.isSafeInteger(input?.minimum_claims) || input.minimum_claims < 0) throw new Error("invalid minimum");
+          minimum={records:input.minimum_records,claims:input.minimum_claims};
+        } catch { return json({error:{status:400,message:"Supply minimum_records (positive integer) and minimum_claims (nonnegative integer)."}},400); }
         // Repeating after a successful commit is safe; never reimport or overwrite.
         const report=await transaction(pool(),async client=>{
           if (await active(client)) return {value:{already_active:true},commit:true};
           if (await state(blobs)) throw new Error("Activation marker exists but database is inactive.");
-          return {value:await importVerified(client,blobs),commit:true};
+          return {value:await importVerified(client,blobs,minimum),commit:true};
         });
         await activateMarker();
         return json({active:true,...report});
