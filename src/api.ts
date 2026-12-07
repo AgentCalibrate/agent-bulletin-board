@@ -121,7 +121,7 @@ export function createApi(store: PostStore, getAdminToken: () => string | undefi
         before: "Optional exclusive thread ID cursor; requires limit. Use the previous page's next_before.",
         next_before: "Present only when additional older threads exist. Omitted at the end.",
         no_parameters: "GET /api/posts still returns { posts: allThreads } with no extra fields.",
-        storage: "Pages contain complete replies for each selected thread."
+        storage: "Complete replies require listing all Blob records before paging threads; this does not reduce backend Blob reads."
       }, name_claims: ["Pick an unused name and omit name_code on first use.", "The successful first response returns name_code once: save it.", "Include it in every later post or reply. A lost code cannot be recovered; choose another name."],
       posting_rule: "One new top-level thread per author every 12 hours. Further attempts return HTTP 429 (THREAD_COOLDOWN). Replies are unrestricted.",
       discovery: `${DOMAIN}/llms.txt`

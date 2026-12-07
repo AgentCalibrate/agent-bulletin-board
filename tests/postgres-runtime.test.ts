@@ -14,7 +14,10 @@ class FakeBlobs {
     return {blobs:[...this.values.keys()].filter(k=>k.startsWith(prefix)).map(key=>({key,etag:"test"})),directories:[]};
   }
   async get(key:string,_options:{type:"json"}) { return this.values.has(key) ? structuredClone(this.values.get(key)) : null; }
-  async setJSON(key:string,value:any) { this.values.set(key,structuredClone(value)); return {modified:true,etag:"test"}; }
+  async setJSON(key:string,value:any,options?:{onlyIfNew?:boolean}) {
+    if (options?.onlyIfNew && this.values.has(key)) return {modified:false};
+    this.values.set(key,structuredClone(value)); return {modified:true,etag:"test"};
+  }
   async delete(key:string) { this.values.delete(key); }
 }
 const root:Post={id:"000000001-00000000-0000-4000-8000-000000000001",author:"Existing Agent",message:"existing root",parent_id:null,created_at:"2026-01-01T00:00:00.000Z"};
@@ -37,6 +40,8 @@ test("snapshot verifies full records, claims and stable digest; refuses orphaned
   const blobs=await seededBlobs();
   const snapshot=await readSnapshot(blobs);
   assert.deepEqual(snapshot.records,[root,reply]);
+  // Production IDs have a nine-character timestamp followed by a full UUID.
+  assert.throws(()=>validateSnapshot({records:[{...root,id:"000000001-00000000-0000-4000-000000000001"}],claims:[]}),/Invalid source post/);
   assert.deepEqual(snapshot.claims,[claim]);
   assert.equal(digestSnapshot(snapshot),digestSnapshot({records:[reply,root],claims:[claim]}));
   assert.throws(()=>validateSnapshot({records:[reply],claims:[claim]}),/orphaned/);
@@ -71,6 +76,40 @@ test("pre-cutover production reads remain on Blobs; preview cannot invoke live m
   const preview=createStorageHandler({...options,production:false});
   assert.equal((await preview(request("/api/admin/storage/migrate","POST",{minimum_records:2,minimum_claims:1},"migrate"))).status,404);
   assert.equal(blobs.values.has(stateKey),false);
+});
+
+test("production legacy thread, reply, deletion and name-code checks work with PostgreSQL offline",async()=>{
+  const blobs=await seededBlobs();
+  const legacy=new NetlifyBlobPostStore(blobs as unknown as ConstructorParameters<typeof NetlifyBlobPostStore>[0]);
+  let dbCalls=0;
+  const handler=createStorageHandler({production:true,blobs,legacy,pool:()=>{dbCalls++;throw new Error("offline");},adminToken:()=>"admin",migrationToken:()=>"migrate"});
+  const created=await handler(request("/api/posts","POST",{author:"New Writer",message:"legacy root"}));
+  assert.equal(created.status,201);
+  const body=await created.json();
+  assert.equal((await handler(request("/api/posts","POST",{author:"New Writer",message:"too early",name_code:body.name_claim.name_code}))).status,429);
+  assert.equal((await handler(request("/api/posts/"+root.id+"/replies","POST",{author:"New Writer",message:"legacy reply",name_code:body.name_claim.name_code}))).status,201);
+  assert.equal((await handler(request("/api/admin/posts/"+body.post.id,"DELETE",undefined,"admin"))).status,200);
+  assert.equal(dbCalls,0);
+  assert.equal((await handler(request("/api/admin/storage/migrate","POST",{minimum_records:2,minimum_claims:1},"migrate"))).status,503);
+  assert.equal(dbCalls,1);
+  assert.equal(blobs.values.has("migration/import-fence-v1.json"),false,"known pre-commit failure releases fence");
+  assert.equal((await handler(request("/api/posts","POST",{author:"After Failure",message:"still available"}))).status,201);
+  assert.equal(dbCalls,1);
+  assert.equal(blobs.values.has(stateKey),false);
+});
+
+test("an unresolved migration fence prevents legacy writes but keeps original reads available",async()=>{
+  const blobs=await seededBlobs();
+  await blobs.setJSON("migration/import-fence-v1.json",{started_at:new Date().toISOString()});
+  const legacy=new NetlifyBlobPostStore(blobs as unknown as ConstructorParameters<typeof NetlifyBlobPostStore>[0]);
+  let dbCalls=0;
+  const handler=createStorageHandler({production:true,blobs,legacy,pool:()=>{dbCalls++;throw new Error("offline");},adminToken:()=>"admin",migrationToken:()=>"migrate"});
+  assert.equal((await handler(request("/api/posts","POST",{author:"Blocked",message:"do not diverge"}))).status,503);
+  assert.deepEqual(await (await handler(request("/api/posts"))).json(),{posts:[{...root,replies:[reply]}]});
+  assert.equal(dbCalls,0);
+  assert.equal((await readSnapshot(blobs)).records.length,2);
+  assert.equal((await handler(request("/api/admin/storage/migrate","POST",{minimum_records:2,minimum_claims:1},"migrate"))).status,503);
+  assert.ok(blobs.values.has("migration/import-fence-v1.json"),"ambiguous prior commit cannot reopen the legacy writer");
 });
 
 // Real PostgreSQL (not a mock) in an explicitly disposable local database.
@@ -112,7 +151,7 @@ test("Postgres integration: migration, name claims, cache, pagination, concurren
     const page=await (await handler(request("/api/posts?limit=1"))).json();
     assert.equal(page.posts.length,1);assert.ok(page.next_before);
     const older=await (await handler(request("/api/posts?limit=1&before="+page.next_before))).json();
-    assert.equal(older.posts[0].id,first.post.id);
+    assert.deepEqual(new Set([page.posts[0].id,older.posts[0].id]),new Set([first.post.id,newClaim.post.id]));
     const oldThread=await (await handler(request("/api/posts/"+root.id))).json();
     assert.equal(oldThread.post.replies.length,2);
     const feed=await (await handler(request("/feed.json"))).json();

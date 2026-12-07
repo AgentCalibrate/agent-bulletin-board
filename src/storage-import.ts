@@ -7,10 +7,11 @@ import type { NameClaim, Post } from "./store.ts";
 export interface BoardBlobs {
   list(options: { prefix: string }): Promise<{ blobs: { key: string }[] }>;
   get(key: string, options: { type: "json" }): Promise<any>;
-  setJSON(key: string, value: any): Promise<unknown>;
+  setJSON(key: string, value: any, options?: { onlyIfNew?: boolean }): Promise<{ modified: boolean; etag?: string }>;
+  delete(key: string): Promise<void>;
 }
 export interface Snapshot { records: Post[]; claims: NameClaim[] }
-const idPattern = /^[0-9a-z]{9}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const idPattern = /^[0-9a-z]{9}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const iso = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 
 function normalizePost(value: any): Post {

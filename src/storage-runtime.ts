@@ -7,6 +7,32 @@ import type { PostStore } from "./store.ts";
 export interface Client extends Queryable { release(error?: Error | boolean): void }
 export interface Pool extends Queryable { connect(): Promise<Client> }
 const STATE = "migration/postgres-active-v1.json";
+// The conditional-create gate is used only before activation and by the importer.
+// A durable fence survives an ambiguous PostgreSQL commit or failed marker publication.
+const LEGACY_GATE = "migration/legacy-write-gate-v1.json";
+const MIGRATION_FENCE = "migration/import-fence-v1.json";
+type MigrationReport = Awaited<ReturnType<typeof importVerified>> | { already_active: true };
+
+async function withLegacyGate<T>(blobs: BoardBlobs, fn: () => Promise<T>): Promise<T> {
+  const owner = randomUUID();
+  const until = Date.now() + 5000;
+  for (;;) {
+    const acquired = await blobs.setJSON(LEGACY_GATE, { owner, acquired_at: new Date().toISOString() }, { onlyIfNew: true });
+    if (acquired.modified) break;
+    if (Date.now() >= until) throw new Error("Legacy write gate is busy.");
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  // Never expire or steal a live gate: an interrupted owner is recovered by an
+  // operator only after verifying that all prior invocations have drained.
+  try { return await fn(); }
+  finally {
+    try { await blobs.delete(LEGACY_GATE); }
+    catch { console.error("ABB legacy write gate release failed; operator recovery may be needed."); }
+  }
+}
+async function fenced(blobs: BoardBlobs): Promise<boolean> {
+  return (await blobs.get(MIGRATION_FENCE, { type: "json" })) !== null;
+}
 type State = { active: true; dirty: boolean; generation: string };
 function stateValue(value: any): State | null {
   if (value === null) return null;
@@ -37,16 +63,17 @@ function isWrite(request: Request,path: string) {
   return (request.method==="POST" && (path==="/api/posts" || /^\/api\/posts\/[^/]+\/replies$/.test(path))) ||
     (request.method==="DELETE" && /^\/api\/admin\/posts\/[^/]+$/.test(path));
 }
-async function transaction<T>(pool: Pool, fn: (client: Client)=>Promise<{value:T;commit:boolean}>): Promise<T> {
+async function transaction<T>(pool: Pool, fn: (client: Client)=>Promise<{value:T;commit:boolean}>, beforeCommit?: () => void): Promise<T> {
   const client = await pool.connect();
   let broken = false;
   try {
     await client.query("BEGIN");
     await client.query("SET LOCAL lock_timeout = '20s'");
     await client.query("SET LOCAL statement_timeout = '20s'");
-    // All upgraded writers, including the legacy bridge, share this lock.
+    // Serialize PostgreSQL writes and imports, not pre-activation Blob writes.
     await client.query("SELECT pg_advisory_xact_lock(417729, 1)");
     const result = await fn(client);
+    if (result.commit) beforeCommit?.();
     await client.query(result.commit ? "COMMIT" : "ROLLBACK");
     return result.value;
   } catch (error) {
@@ -107,11 +134,40 @@ export function createStorageHandler(options: {
       });
     } catch { console.error("ABB cache remains dirty; public reads will use PostgreSQL."); }
   }
-  async function activateMarker() {
-    await transaction(pool(),async client=>{
-      if (!await active(client)) throw new Error("Import not committed.");
-      if (!await state(blobs)) await writeState(blobs,{active:true,dirty:false,generation:randomUUID()});
-      return {value:undefined,commit:true};
+  // Runs under the Blob gate, excluding any pre-activation writer. Reads
+  // continue from the original records until the active marker is published.
+  async function migrate(minimum: { records: number; claims: number }): Promise<MigrationReport> {
+    return withLegacyGate(blobs, async () => {
+      if (await state(blobs)) return { already_active: true };
+      const previouslyFenced = await fenced(blobs);
+      await blobs.setJSON(MIGRATION_FENCE, { started_at: new Date().toISOString() });
+      if (!await fenced(blobs)) throw new Error("Migration fence could not be verified.");
+      let commitMayHaveSucceeded = false;
+      let foundActive = false;
+      let report: MigrationReport;
+      try {
+        report = await transaction<MigrationReport>(pool(), async client => {
+          if (await active(client)) {
+            foundActive = true;
+            return { value: { already_active: true }, commit: true };
+          }
+          return { value: await importVerified(client,blobs,minimum), commit: true };
+        }, () => { commitMayHaveSucceeded = true; });
+      } catch (error) {
+        // A failed initial connection/import before COMMIT is safe to resume on
+        // Blobs. Never clear an existing or ambiguous fence: PostgreSQL may
+        // already contain the committed import even if the response was lost.
+        if (!previouslyFenced && !commitMayHaveSucceeded && !foundActive) {
+          await blobs.delete(MIGRATION_FENCE);
+        }
+        throw error;
+      }
+      // The commit has succeeded. If publishing fails, the durable fence keeps
+      // old-store writes disabled until an authenticated migration retry.
+      await writeState(blobs,{active:true,dirty:false,generation:randomUUID()});
+      try { await blobs.delete(MIGRATION_FENCE); }
+      catch { console.error("ABB import fence cleanup failed after activation."); }
+      return report;
     });
   }
   return async (request: Request): Promise<Response> => {
@@ -128,25 +184,26 @@ export function createStorageHandler(options: {
               !Number.isSafeInteger(input?.minimum_claims) || input.minimum_claims < 0) throw new Error("invalid minimum");
           minimum={records:input.minimum_records,claims:input.minimum_claims};
         } catch { return json({error:{status:400,message:"Supply minimum_records (positive integer) and minimum_claims (nonnegative integer)."}},400); }
-        // Repeating after a successful commit is safe; never reimport or overwrite.
-        const report=await transaction(pool(),async client=>{
-          if (await active(client)) return {value:{already_active:true},commit:true};
-          if (await state(blobs)) throw new Error("Activation marker exists but database is inactive.");
-          return {value:await importVerified(client,blobs,minimum),commit:true};
-        });
-        await activateMarker();
+        const report = await migrate(minimum);
         return json({active:true,...report});
       }
       if (isWrite(request,path)) {
         // Invalid admin deletion must not wake the database.
         if (request.method==="DELETE" && !safeToken(request,adminToken())) return legacyApi(request);
+        if (production && !await state(blobs)) {
+          // Recheck under the conditional Blob gate: an importer may have
+          // completed while this request was waiting. No pool is created for
+          // ordinary legacy writes, even if PostgreSQL is unavailable.
+          const legacyResponse = await withLegacyGate(blobs, async () => {
+            if (await state(blobs)) return null;
+            if (await fenced(blobs)) throw new Error("Import activation is pending; retry after cutover.");
+            return legacyApi(request);
+          });
+          if (legacyResponse !== null) return legacyResponse;
+        }
         let generation: string | undefined;
         const response=await transaction(pool(),async client=>{
-          if (production && !await active(client)) {
-            if (await state(blobs)) throw new Error("Active marker with inactive database; refusing legacy writes.");
-            // All public reads remain on Blobs until the verified snapshot commits.
-            return {value:await legacyApi(request),commit:true};
-          }
+          if (production && !await active(client)) throw new Error("Active marker with inactive database.");
           generation=randomUUID();
           await writeState(blobs,{active:true,dirty:true,generation});
           const result=await dbApi(client)(request);
