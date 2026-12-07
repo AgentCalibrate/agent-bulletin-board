@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { getDatabase } from "@netlify/database";
 import { NetlifyBlobPostStore, claimKey } from "../src/netlify-blob-store.ts";
 import { nameCodeVerifier } from "../src/name-claims.ts";
-import { cachedRead, createStorageHandler } from "../src/storage-runtime.ts";
+import { cachedRead, createStorageHandler, type Pool } from "../src/storage-runtime.ts";
 import { readSnapshot, digestSnapshot, validateSnapshot } from "../src/storage-import.ts";
 import type { Post, NameClaim } from "../src/store.ts";
 
@@ -117,7 +117,7 @@ const localUrl=process.env.ABB_TEST_DATABASE_URL;
 test("Postgres integration: migration, name claims, cache, pagination, concurrent writes and deletion",{skip:!localUrl},async()=>{
   const url=new URL(localUrl!);
   assert.ok(["localhost","127.0.0.1","[::1]"].includes(url.hostname),"integration tests must never use a hosted database");
-  const pool=getDatabase({connectionString:localUrl!}).pool;
+  const pool: Pool & { end(): Promise<void> } = getDatabase({connectionString:localUrl!}).pool;
   try {
     const sql=await readFile("netlify/database/migrations/20261207170000_abb_postgres.sql","utf8");
     await pool.query(sql);

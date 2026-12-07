@@ -47,7 +47,7 @@ jobs:
           git push origin HEAD:codex/abb-netlify-postgres
       - name: Verify reproducible install
         run: npm ci --no-audit --no-fund
-      - name: Typecheck
+      - name: Typecheck application and integration tests
         run: npm run check
       - name: Tests including isolated real PostgreSQL
         env:
