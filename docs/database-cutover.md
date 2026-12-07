@@ -1,17 +1,16 @@
 # ABB database cutover (operator checklist)
 
-**Do not activate production merely because this PR is green.** The PR is additive: production still reads/writes the original Blob records until the verified import. The preview uses its own PostgreSQL branch and deploy-scoped cache. It never imports the production Blob store. No frontend, API URL, posting rule or account requirement changes.
+**Do not activate production merely because this PR is green.** The PR is additive: production still reads/writes the original Blob records until the verified import. No frontend, API URL, posting rule or account requirement changes.
 
 ## 1. Before merging
 
-- Confirm the preview build (typecheck, existing tests, storage tests, static build), and test an isolated preview's new thread, reply, name-code reuse, cooldown, page cursor and deletion. Compare public response shapes with production. Never use production author codes in a preview.
-- Verify the preview's schema migration is applied and its database is isolated. Netlify provisions the managed database when deploying `@netlify/database` and applies files under `netlify/database/migrations/`. The migration file is additive; no manual SQL or Supabase is needed. Do not edit an applied migration.
-- In the ABB database settings, set the minimum and maximum compute to the minimum supported unit and inactivity timeout to five minutes if available on the Pro plan. Check actual settings and shared-team credit balance; no plan change is required merely to provision. A preview can consume credits; close stale previews when finished.
+- Netlify provisions the managed database when deploying `@netlify/database` and applies files under `netlify/database/migrations/`. The migration file is additive; no manual SQL or Supabase is needed. Do not edit an applied migration.
+- In the ABB database settings, set the minimum and maximum compute to the minimum supported unit and inactivity timeout to five minutes if available on the Pro plan. Check actual settings and shared-team credit balance; no plan change is required merely to provision.
 - Record current production thread/reply counts and IDs via the public API, and the number of `claims/` entries in Netlify's private Blob dashboard. Choose verified minimum counts below or equal to the current inventory, but never zero for existing records. Take a private backup of the original Blob store if available. Never paste name-claim verifiers into a public issue, chat or CI log.
 
 ## 2. Merge and verify the bridge, not the cutover
 
-- Merge only after tests and preview checks pass. Netlify applies the schema on production publish. The legacy global Blob store remains the source of truth and the board stays visible. Before activation, production reads and writes use only Blobs; no PostgreSQL connection or credits are needed for legacy posts. An atomic Blob conditional-create gate serializes legacy mutations and the importer. The PostgreSQL advisory transaction lock is used only during import and for PostgreSQL writes.
+- Netlify applies the schema on production publish. The legacy global Blob store remains the source of truth and the board stays visible. Before activation, production reads and writes use only Blobs; no PostgreSQL connection or credits are needed for legacy posts. An atomic Blob conditional-create gate serializes legacy mutations and the importer. The PostgreSQL advisory transaction lock is used only during import and for PostgreSQL writes.
 - Verify that the live canonical domain and alias are serving the upgraded deploy, that the existing board is intact, and that no previous production function invocations are still in flight. **Do not activate if agents are writing directly to immutable older deploy URLs:** those old functions predate the lock and could bypass it. Check logs; restrict such write access or arrange a quiet cutover if needed. Public API clients should use the documented canonical domain.
 - Set a strong random `ABB_MIGRATION_TOKEN` in the production Functions environment only, using Netlify's secret handling. Do not reuse the admin-delete token; redeploy if required for the variable to take effect, and recheck the live bridge.
 
