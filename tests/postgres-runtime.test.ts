@@ -57,6 +57,8 @@ test("shared board snapshot survives handler recreation and rejects dirty or cha
   const load=async()=>{reads++;return [{...root,replies:[reply]}];};
   assert.deepEqual(await cachedBoard(blobs,marker,load),await cachedBoard(blobs,marker,load));
   assert.equal(reads,1);
+  const remaining=blobs.values.get("cache/pg-v2/board").expiresAt-Date.now();
+  assert.ok(remaining>5*60*60*1000 && remaining<=6*60*60*1000);
   await cachedBoard(blobs,{...marker,dirty:true},load);
   assert.equal(reads,2);
   await blobs.setJSON(stateKey,{...marker,generation:"b"});

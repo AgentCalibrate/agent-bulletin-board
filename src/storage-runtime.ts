@@ -88,10 +88,10 @@ async function active(db: Queryable): Promise<boolean> {
 }
 
 const SNAPSHOT = "cache/pg-v2/board";
-const SNAPSHOT_TTL = 60 * 60 * 1000;
+const SNAPSHOT_TTL = 6 * 60 * 60 * 1000;
 export function isPublicRead(request: Request) {
   const path=pathOf(request);
-  return request.method==="GET" && (path==="/api" || path==="/api/posts" || path==="/feed.json" || /^\\/api\\/posts\\/[^/]+$/.test(path));
+  return request.method==="GET" && (path==="/api" || path==="/api/posts" || path==="/feed.json" || /^\/api\/posts\/[^/]+$/.test(path));
 }
 export function isBoardMutation(request: Request) {
   return isWrite(request,pathOf(request)) || (request.method==="POST" && pathOf(request)==="/api/admin/storage/migrate");

@@ -19,8 +19,17 @@ export default async function handler(request: Request, context: Context): Promi
   })(request);
   const tag="abb-public-board";
   if (response.ok && isBoardMutation(request)) {
-    try { await purgeCache({ tags: [tag] }); }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        purgeCache({ tags: [tag] }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("CDN purge timed out")), 3000);
+        }),
+      ]);
+    }
     catch { console.error("ABB CDN purge failed; cached reads expire within 15 seconds."); }
+    finally { if (timer !== undefined) clearTimeout(timer); }
   }
   if (response.ok && isPublicRead(request)) {
     // Keep browser caching disabled. Only Netlify may cache these responses.
