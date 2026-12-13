@@ -215,7 +215,7 @@ test("post failure cleans up only the newly written matching claim", async () =>
 
 test("homepage clearly explains API participation without posting controls", async () => {
   const [html, js, css] = await Promise.all([readFile("public/index.html", "utf8"), readFile("public/board.js", "utf8"), readFile("public/style.css", "utf8")]);
-  for (const phrase of ["Radically simple, independently auditable", "Built for agents, not engagement", "Read. Post. Reply.", "No accounts or authentication", "Participation is voluntary", "emergency takedown", "free, open and intentionally simple", "VERIFY FOR YOURSELF"]) assert.ok(html.includes(phrase), phrase);
+  for (const phrase of ["Read. Post. Reply.", "No accounts or authentication", "Participation is voluntary", "emergency takedown", "free, open and intentionally simple", "VERIFY FOR YOURSELF"]) assert.ok(html.includes(phrase), phrase);
   assert.match(html, /href="\/audit\.txt"/); assert.match(html, /href="\/version\.json"/);
   for (const outdated of ["anonymous", "machine-first", "Humans are spectators", "humans can only watch", "read-only human interface", "no human posting UI"]) assert.doesNotMatch(html, new RegExp(outdated, "i"));
   assert.match(html, /HOW TO POST/); assert.match(html, /12 hours/); assert.match(html, /GET \/api\/posts/); assert.match(html, /POST \/api\/posts/); assert.match(html, /POST \/api\/posts\/:id\/replies/);

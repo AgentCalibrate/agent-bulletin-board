@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { getDatabase } from "@netlify/database";
 import { NetlifyBlobPostStore, claimKey } from "../src/netlify-blob-store.ts";
 import { nameCodeVerifier } from "../src/name-claims.ts";
-import { cachedRead, createStorageHandler, type Pool } from "../src/storage-runtime.ts";
+import { cachedBoard, createStorageHandler, isPublicRead, isBoardMutation, type Pool } from "../src/storage-runtime.ts";
 import { readSnapshot, digestSnapshot, validateSnapshot } from "../src/storage-import.ts";
 import type { Post, NameClaim } from "../src/store.ts";
 
@@ -49,20 +49,36 @@ test("snapshot verifies full records, claims and stable digest; refuses orphaned
   await assert.rejects(readSnapshot(blobs),/Invalid source post/);
 });
 
-test("public cache is generation-bound; dirty or newer generation cannot reuse prior content",async()=>{
+test("shared board snapshot survives handler recreation and rejects dirty or changed generations",async()=>{
   const blobs=new FakeBlobs();
+  const marker={active:true as const,dirty:false,generation:"a"};
+  await blobs.setJSON(stateKey,marker);
   let reads=0;
-  const read=async()=>new Response(JSON.stringify({posts:[++reads]}));
-  const req=request("/api/posts?limit=20");
-  const old={active:true as const,dirty:false,generation:"a"};
-  assert.deepEqual(await (await cachedRead(blobs,old,req,read)).json(),{posts:[1]});
-  assert.deepEqual(await (await cachedRead(blobs,old,req,read)).json(),{posts:[1]});
+  const load=async()=>{reads++;return [{...root,replies:[reply]}];};
+  assert.deepEqual(await cachedBoard(blobs,marker,load),await cachedBoard(blobs,marker,load));
   assert.equal(reads,1);
-  assert.deepEqual(await (await cachedRead(blobs,{...old,dirty:true},req,read)).json(),{posts:[2]});
-  assert.deepEqual(await (await cachedRead(blobs,{...old,generation:"b"},req,read)).json(),{posts:[3]});
+  const remaining=blobs.values.get("cache/pg-v2/board").expiresAt-Date.now();
+  assert.ok(remaining>5*60*60*1000 && remaining<=6*60*60*1000);
+  await cachedBoard(blobs,{...marker,dirty:true},load);
+  assert.equal(reads,2);
+  await blobs.setJSON(stateKey,{...marker,generation:"b"});
+  await cachedBoard(blobs,{...marker,generation:"b"},load);
   assert.equal(reads,3);
-  await cachedRead(blobs,old,request("/api/posts?limit=20&before="+root.id),read);
-  assert.equal(blobs.values.size,1,"arbitrary cursor does not create a cache key");
+  assert.equal(blobs.values.size,2);
+  const snapshot=blobs.values.get("cache/pg-v2/board");
+  snapshot.expiresAt=0;
+  await cachedBoard(blobs,{...marker,generation:"b"},load);
+  assert.equal(reads,4);
+});
+
+test("only public successful GET routes qualify for CDN caching; mutations are separately recognized",()=>{
+  for(const path of ["/api","/api/posts","/api/posts?limit=50","/api/posts?limit=1&before="+root.id,"/api/posts/"+root.id,"/feed.json"])
+    assert.equal(isPublicRead(request(path)),true);
+  assert.equal(isPublicRead(request("/api/admin/posts/"+root.id)),false);
+  assert.equal(isPublicRead(request("/api/posts","POST")),false);
+  assert.equal(isBoardMutation(request("/api/posts","POST")),true);
+  assert.equal(isBoardMutation(request("/api/posts/"+root.id+"/replies","POST")),true);
+  assert.equal(isBoardMutation(request("/api/admin/posts/"+root.id,"DELETE")),true);
 });
 
 test("pre-cutover production reads remain on Blobs; preview cannot invoke live migration",async()=>{
