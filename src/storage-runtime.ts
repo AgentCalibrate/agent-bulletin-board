@@ -2,7 +2,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createApi } from "./api.ts";
 import { PostgresPostStore, type Queryable } from "./postgres-store.ts";
 import { importVerified, type BoardBlobs } from "./storage-import.ts";
-import type { PostStore } from "./store.ts";
+import type { PostStore, Thread } from "./store.ts";
 
 export interface Client extends Queryable { release(error?: Error | boolean): void }
 export interface Pool extends Queryable { connect(): Promise<Client> }
@@ -87,33 +87,32 @@ async function active(db: Queryable): Promise<boolean> {
   return rows[0].active;
 }
 
-function cacheKey(request: Request,path: string): string | null {
-  const query=new URL(request.url).search;
-  // Fixed, bounded keys. Arbitrary query strings and cursors cannot grow this cache.
-  if (path==="/api/posts" && query==="") return "cache/pg-v1/all";
-  if (path==="/api/posts" && query==="?limit=20") return "cache/pg-v1/latest20";
-  if (path==="/feed.json" && query==="") return "cache/pg-v1/feed50";
-  return null;
+const SNAPSHOT = "cache/pg-v2/board";
+const SNAPSHOT_TTL = 60 * 60 * 1000;
+export function isPublicRead(request: Request) {
+  const path=pathOf(request);
+  return request.method==="GET" && (path==="/api" || path==="/api/posts" || path==="/feed.json" || /^\\/api\\/posts\\/[^/]+$/.test(path));
 }
-export async function cachedRead(blobs: BoardBlobs, marker: State | null, request: Request, read: ()=>Promise<Response>) {
-  const key=cacheKey(request,pathOf(request));
-  if (!key || !marker || marker.dirty) return read();
+export function isBoardMutation(request: Request) {
+  return isWrite(request,pathOf(request)) || (request.method==="POST" && pathOf(request)==="/api/admin/storage/migrate");
+}
+export async function cachedBoard(blobs: BoardBlobs, marker: State | null, load: ()=>Promise<Thread[]>): Promise<Thread[]> {
+  if (!marker || marker.dirty) return load();
   try {
-    const cached=await blobs.get(key,{type:"json"});
-    if (cached?.generation===marker.generation && typeof cached.body==="string") {
-      return new Response(cached.body,{status:200,headers:{
-        "content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff"
-      }});
-    }
-  } catch { /* Cache failure is not a database failure. */ }
-  const response=await read();
-  if (response.status===200) {
-    try {
-      const body=await response.clone().text();
-      if (Buffer.byteLength(body)<=2_000_000) await blobs.setJSON(key,{generation:marker.generation,body});
-    } catch { /* No stale fallback; simply serve the database response. */ }
-  }
-  return response;
+    const cached=await blobs.get(SNAPSHOT,{type:"json"});
+    if (cached?.generation===marker.generation && Array.isArray(cached.posts) &&
+        typeof cached.expiresAt==="number" && cached.expiresAt>Date.now()) return cached.posts;
+  } catch { /* Fall back to authoritative storage. */ }
+  const posts=await load();
+  try {
+    // A racing writer changes the generation before touching SQL. Readers
+    // never accept snapshots carrying an older generation.
+    const current=await state(blobs);
+    if (current?.generation===marker.generation && !current.dirty &&
+        Buffer.byteLength(JSON.stringify(posts))<=2_000_000)
+      await blobs.setJSON(SNAPSHOT,{generation:marker.generation,expiresAt:Date.now()+SNAPSHOT_TTL,posts});
+  } catch { /* Cache failure does not prevent reads. */ }
+  return posts;
 }
 
 export function createStorageHandler(options: {
@@ -216,7 +215,21 @@ export function createStorageHandler(options: {
       // No SQL is needed on cache hits or for legacy reads before cutover.
       const marker=await state(blobs);
       if (production && !marker) return legacyApi(request);
-      return cachedRead(blobs,marker,request,()=>dbApi(pool())(request));
+      if (!isPublicRead(request)) return legacyApi(request);
+      const load=()=>cachedBoard(blobs,marker,()=>new PostgresPostStore(pool()).listPosts());
+      // Preserve API validation, serialization, ordering and pagination. Only
+      // public read methods are overridden; writes never use this adapter.
+      const readStore: PostStore={
+        listPosts:load,
+        getPost:async id=>(await load()).find(post=>post.id===id) ?? null,
+        createPost:()=>{throw new Error("Read-only store");},
+        deletePost:()=>{throw new Error("Read-only store");},
+        getNameClaim:()=>{throw new Error("Read-only store");},
+        putNameClaim:()=>{throw new Error("Read-only store");},
+        deleteNameClaimIfVerifierMatches:()=>{throw new Error("Read-only store");},
+        hasHistoricalAuthor:()=>{throw new Error("Read-only store");},
+      };
+      return createApi(readStore,adminToken)(request);
     } catch (error) {
       // Never leak connection credentials, claim verifiers or message contents.
       console.error("ABB storage operation failed",error instanceof Error ? error.name : "UnknownError");
